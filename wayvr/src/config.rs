@@ -127,7 +127,14 @@ where
 }
 
 pub fn load_general_config() -> GeneralConfig {
-    load_config_with_conf_d::<GeneralConfig>("config.yaml", config_io::ConfigRoot::Generic)
+    let mut config = load_config_with_conf_d::<GeneralConfig>("config.yaml", config_io::ConfigRoot::Generic);
+    
+    // FORCE CPU CAPTURE OVERRIDE
+    // This intercepts the struct immediately after parsing to prevent the Vulkan DMA-BUF panic 
+    // when receiving a headless SHM buffer from Sway.
+    config.capture_method = CaptureMethod::ScreenCopyCpu;
+    
+    config
 }
 
 #[derive(Serialize)]
