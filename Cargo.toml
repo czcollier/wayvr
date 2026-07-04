@@ -2,7 +2,7 @@
 resolver = "3"
 members = [
   "dash-frontend",
-  "scripts/prost_build", "shaderc-test",
+  "scripts/prost_build",
   "uidev",
   "wayvr",
   "wayvr-ipc",
