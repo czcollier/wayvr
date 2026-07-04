@@ -2,8 +2,8 @@
   description = "Persistent High-Performance WayVR Development Shell";
 
   inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
-    utils.url = "github:numtide/flake-utils";
+    nixpkgs.url  = "github:nixos/nixpkgs/nixos-unstable";
+    utils.url    = "github:numtide/flake-utils";
     main-env.url = "path:/home/czcollier/.config/home-manager";
   };
 
@@ -12,51 +12,22 @@
       let
         pkgs = import nixpkgs { inherit system; };
 
-        # Root cause of the "can't find crate for `vulkano_shaders`" error
-        # ─────────────────────────────────────────────────────────────────
-        # Nixpkgs' shaderc package ships a libshaderc_combined.a that is NOT
-        # truly self-contained. It wraps libshaderc but leaves glslang and
-        # SPIRV-Tools symbols as externally-undefined references (because in
-        # the Nix ecosystem those libraries are installed separately as shared
-        # objects, not bundled into the .a).
-        #
-        # When cargo links the vulkano-shaders proc-macro (.so), it pulls in
-        # libshaderc_combined.a but ends up with dozens of unresolved glslang/
-        # spv* symbols in the .so. When rustc later dlopen()'s the proc-macro,
-        # the dynamic linker rejects it with "undefined symbol: _ZN7glslang…",
-        # which Rust reports as the confusing "can't find crate for
-        # `vulkano_shaders`" error (E0463).
-        #
-        # Fix strategy
-        # ────────────
-        # We use a patchelf-based post-link hook injected via a custom linker
-        # wrapper script. The wrapper:
-        #   1. Invokes the real linker normally.
-        #   2. If the output is a proc-macro .so (detected by the -o flag
-        #      matching "*libvulkano_shaders*.so"), runs patchelf to add
-        #      DT_NEEDED: libglslang.so and the correct RPATH.
-        #   3. The glslang .so lib dir is baked into LD_LIBRARY_PATH so that
-        #      rustc can dlopen the proc-macro at compile time.
-        #
-        # This is preferable to RUSTFLAGS "-l glslang" (which only adds the
-        # dependency on the crate being compiled, not on the proc-macro itself)
-        # and to deleting the cached artifact on every shell entry (which only
-        # fixes the first build, not subsequent ones when cargo rebuilds the
-        # proc-macro).
-
-        glslangLib = "${pkgs.glslang}/lib";
+        # -----------------------------------------------------------------------
+        # vulkano_shaders proc-macro fix
+        # (see earlier comments for full explanation)
+        # -----------------------------------------------------------------------
+        # pkgs.glslang is a multi-output derivation; outputs are [ "bin" "out" "dev" ].
+        # The default output ("bin") has NO lib/ directory — only glslc/glslangValidator.
+        # We must use pkgs.glslang.out to get the output that contains libglslang.so.
+        glslangLib = "${pkgs.glslang.out}/lib";
 
         linkerWrapper = pkgs.writeShellScript "cc-linker-wrapper" ''
-          # Pass all args to the real linker
           ${pkgs.stdenv.cc}/bin/cc "$@"
           STATUS=$?
-
-          # If linking succeeded, check if we just produced a vulkano_shaders .so
           if [ $STATUS -eq 0 ]; then
             for arg in "$@"; do
               case "$arg" in
                 *libvulkano_shaders*.so)
-                  # Patch: add DT_NEEDED for libglslang.so and bake in RPATH
                   ${pkgs.patchelf}/bin/patchelf \
                     --add-needed libglslang.so \
                     --add-rpath "${glslangLib}" \
@@ -65,30 +36,48 @@
               esac
             done
           fi
-
           exit $STATUS
+        '';
+
+        # -----------------------------------------------------------------------
+        # cmake 4.0 compatibility wrapper
+        #
+        # cmake 4.0 (nixpkgs unstable, mid-2025) removed backward compatibility
+        # with cmake_minimum_required(VERSION < 3.5).  The shaderc-sys 0.8.3
+        # vendored source has an old CMakeLists.txt that triggers this error when
+        # shaderc-sys falls back to building from source.
+        #
+        # KEY: writeShellScriptBin creates a package with bin/cmake so the name
+        # matches what cargo build scripts invoke.  Adding it BEFORE cmake in
+        # nativeBuildInputs means PATH resolution hits this wrapper first.
+        # -----------------------------------------------------------------------
+        cmakeWrapper = pkgs.writeShellScriptBin "cmake" ''
+          exec ${pkgs.cmake}/bin/cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 "$@"
         '';
 
       in
       {
         devShells.default = pkgs.mkShell {
+
           nativeBuildInputs = with pkgs; [
+            cmakeWrapper    # MUST come before cmake — provides bin/cmake that wraps it
             pkg-config
-            shaderc
             cmake
+            ninja           # shaderc-sys cmake fallback uses Ninja generator
             llvmPackages.libclang
             stdenv.cc.cc
             cargo
             rustc
-            patchelf   # needed by the linker wrapper and for the initial patch
-            wtype      # zwp_virtual_keyboard_v1 client → injects keys into wayland-20
+            patchelf
+            wtype
           ];
 
           buildInputs = with pkgs; [
-            shaderc            # Holds shaderc runtime bin
-            shaderc.dev        # Holds the absolute path for headers
-            shaderc.static     # Holds libshaderc_combined.a (NOT self-contained; see above)
-            glslang            # libglslang.so: provides the unresolved glslang + spv* symbols
+            shaderc            # runtime binary (glslc etc.)
+            shaderc.dev        # headers
+            shaderc.static     # libshaderc_combined.a
+            glslang            # libglslang.so — needed by vulkano_shaders proc-macro
+            glslang.out        # the lib output (outputs: bin/out/dev) — has libglslang.so
             wayland
             vulkan-tools
             vulkan-loader
@@ -108,15 +97,18 @@
             libxcb
           ];
 
-          # Set at derivation level (not shellHook) so parallel cargo threads see them.
-          SHADERC_LIB_DIR = "${pkgs.shaderc.static}/lib";
+          # Set at derivation level so parallel cargo threads see them.
+          SHADERC_LIB_DIR     = "${pkgs.shaderc.static}/lib";
           SHADERC_INCLUDE_DIR = "${pkgs.shaderc.dev}/include";
-          LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
-          VULKAN_SDK = "${pkgs.vulkan-headers}";
+          LIBCLANG_PATH       = "${pkgs.llvmPackages.libclang.lib}/lib";
 
-          # Point cargo's linker for the host target to our wrapper script.
-          # The wrapper invokes the real cc linker and then patchelf-fixes any
-          # proc-macro .so that has libshaderc_combined's dangling symbols.
+          # Do NOT set VULKAN_SDK to vulkan-headers.
+          # shaderc-sys checks $VULKAN_SDK/lib/ for shaderc libraries; vulkan-headers
+          # has no lib/ directory, so shaderc-sys concludes "not found" and falls back
+          # to a cmake source build — even though SHADERC_LIB_DIR is correctly set.
+          # vulkano finds Vulkan via pkg-config (vulkan-headers provides vulkan.pc),
+          # so VULKAN_SDK is not needed.
+
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER = "${linkerWrapper}";
 
           shellHook = ''
@@ -127,13 +119,21 @@
             export OPENSSL_LIB_DIR="${pkgs.openssl.out}/lib"
             export OPENSSL_INCLUDE_DIR="${pkgs.openssl.dev}/include"
 
+            export SHADERC_LIB_DIR="${pkgs.shaderc.static}/lib"
+            export SHADERC_INCLUDE_DIR="${pkgs.shaderc.dev}/include"
+            export LIBCLANG_PATH="${pkgs.llvmPackages.libclang.lib}/lib"
             export FORCE_SHADERC_STATIC=1
-            export PATH="${pkgs.shaderc}/bin:$PATH"
 
-            # glslang must be in LD_LIBRARY_PATH so rustc can dlopen() the
-            # proc-macro .so (which will now have DT_NEEDED: libglslang.so).
+            # cmakeWrapper (bin/cmake) is in nativeBuildInputs ahead of the real cmake,
+            # so PATH is already correct — no manual PATH manipulation needed.
+
+            # Prevent shaderc-sys from probing VULKAN_SDK/lib/ (vulkan-headers has no
+            # lib/ directory, which makes shaderc-sys fall back to a cmake source build
+            # even when SHADERC_LIB_DIR is correctly set).
+            unset VULKAN_SDK
+
             export LD_LIBRARY_PATH="\
-${pkgs.glslang}/lib:\
+${pkgs.glslang.out}/lib:\
 ${pkgs.shaderc.static}/lib:\
 ${pkgs.dav1d}/lib:\
 ${pkgs.openssl.out}/lib:\
@@ -144,11 +144,9 @@ ${pkgs.libx11}/lib:\
 ${pkgs.libxcb}/lib:\
 ${pkgs.libxext}/lib:\
 ${pkgs.libxrandr}/lib:\
-$LD_LIBRARY_PATH"
+''${LD_LIBRARY_PATH:-}"
 
             # Patch any already-cached vulkano_shaders .so artifacts in-place.
-            # This makes the fix effective immediately without needing a full
-            # cargo clean; the wrapper script handles future rebuilds.
             for so in \
               target/release/deps/libvulkano_shaders-*.so \
               target/debug/deps/libvulkano_shaders-*.so
@@ -157,12 +155,15 @@ $LD_LIBRARY_PATH"
                 echo "🔧 Patching cached proc-macro: $so"
                 ${pkgs.patchelf}/bin/patchelf \
                   --add-needed libglslang.so \
-                  --add-rpath "${pkgs.glslang}/lib" \
+                  --add-rpath "${pkgs.glslang.out}/lib" \
                   "$so" 2>/dev/null || true
               fi
             done
 
-            echo "✨ WayVR dev shell ready. Linker wrapper + glslang RPATH active."
+            echo "✨ WayVR dev shell ready."
+            echo "   cmake wrapper → ${cmakeWrapper}/bin/cmake (CMAKE_POLICY_VERSION_MINIMUM=3.5)"
+            echo "   SHADERC_LIB_DIR → ${pkgs.shaderc.static}/lib"
+            echo "   glslang.out     → ${pkgs.glslang.out}/lib"
           '';
         };
       });
