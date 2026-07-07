@@ -273,6 +273,15 @@ pub struct GeneralConfig {
 	#[serde(default = "def_curvature")]
 	pub desktop_screen_curvature: f32,
 
+	/// Vertical curvature of the virtual desktop screen panel.
+	/// 0.0  = disabled — uses horizontal-only cylinder layer (existing behaviour).
+	/// 0.25 = moderate vertical curve (±45° from centre,  90° total vertical).
+	/// 0.5  = strong vertical curve  (±90° from centre, 180° total vertical).
+	/// Internally clamped to ±90°.  Requires XR_KHR_composition_layer_equirect2
+	/// (supported by Monado); falls back to cylinder if the extension is absent.
+	#[serde(default)]
+	pub desktop_screen_vertical_curvature: f32,
+
 	#[serde(default = "def_half")]
 	pub watch_view_angle_min: f32,
 

@@ -105,35 +105,75 @@ impl OverlayWindowData<OpenXrOverlayData> {
                 | CompositionLayerFlags::UNPREMULTIPLIED_ALPHA
         };
 
-        if let Some(curvature) = state.curvature {
-            let radius = scale_x / (2.0 * PI * curvature);
+        if let Some(h_curvature) = state.curvature {
+            let radius = scale_x / (2.0 * PI * h_curvature);
             let quat = helpers::transform_to_norm_quat(&transform);
             let center_point = transform.translation + quat.mul_vec3a(Vec3A::Z * radius);
-
             let posef = helpers::translation_rotation_to_posef(center_point, quat);
-            let angle = 2.0 * (scale_x / (2.0 * radius));
 
             try_update_color_scale_bias(xr, &mut self.data.color_bias_khr, state.alpha);
 
-            for sub_image in sub_images {
-                let mut cylinder = xr::CompositionLayerCylinderKHR::new()
-                    .layer_flags(flags)
-                    .pose(posef)
-                    .sub_image(sub_image.0)
-                    .eye_visibility(sub_image.1)
-                    .space(&xr.stage)
-                    .radius(radius)
-                    .central_angle(angle)
-                    .aspect_ratio(aspect_ratio);
+            let v_curvature = state.vertical_curvature.unwrap_or(0.0);
+            let use_sphere = v_curvature > 0.001
+                && xr
+                    .instance
+                    .exts()
+                    .khr_composition_layer_equirect2
+                    .is_some();
 
-                if let Some(color_bias_khr) = self.data.color_bias_khr.as_mut() {
-                    unsafe {
-                        let raw = next_chain_insert!(cylinder, color_bias_khr);
-                        cylinder = xr::CompositionLayerCylinderKHR::from_raw(raw);
+            if use_sphere {
+                // True spherical patch via XrCompositionLayerEquirect2KHR.
+                // The sphere surface sits at the same radius as the cylinder would,
+                // so the perceived distance to the centre of the screen is unchanged.
+                let h_angle = scale_x / radius; // = 2π × h_curvature
+                let upper_v = (PI * v_curvature).min(PI / 2.0);
+                let lower_v = -upper_v;
+
+                for sub_image in sub_images {
+                    let mut eq = xr::CompositionLayerEquirect2KHR::new()
+                        .layer_flags(flags)
+                        .pose(posef)
+                        .sub_image(sub_image.0)
+                        .eye_visibility(sub_image.1)
+                        .space(&xr.stage)
+                        .radius(radius)
+                        .central_horizontal_angle(h_angle)
+                        .upper_vertical_angle(upper_v)
+                        .lower_vertical_angle(lower_v);
+
+                    if let Some(color_bias_khr) = self.data.color_bias_khr.as_mut() {
+                        unsafe {
+                            let raw = next_chain_insert!(eq, color_bias_khr);
+                            eq = xr::CompositionLayerEquirect2KHR::from_raw(raw);
+                        }
                     }
-                }
 
-                layers.push(CompositionLayer::Cylinder(cylinder));
+                    layers.push(CompositionLayer::Equirect2(eq));
+                }
+            } else {
+                // Horizontal-only cylinder (existing behaviour / extension fallback).
+                let angle = 2.0 * (scale_x / (2.0 * radius));
+
+                for sub_image in sub_images {
+                    let mut cylinder = xr::CompositionLayerCylinderKHR::new()
+                        .layer_flags(flags)
+                        .pose(posef)
+                        .sub_image(sub_image.0)
+                        .eye_visibility(sub_image.1)
+                        .space(&xr.stage)
+                        .radius(radius)
+                        .central_angle(angle)
+                        .aspect_ratio(aspect_ratio);
+
+                    if let Some(color_bias_khr) = self.data.color_bias_khr.as_mut() {
+                        unsafe {
+                            let raw = next_chain_insert!(cylinder, color_bias_khr);
+                            cylinder = xr::CompositionLayerCylinderKHR::from_raw(raw);
+                        }
+                    }
+
+                    layers.push(CompositionLayer::Cylinder(cylinder));
+                }
             }
         } else {
             let posef = helpers::transform_to_posef(&transform);
