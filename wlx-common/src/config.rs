@@ -225,6 +225,11 @@ const fn def_point3() -> f32 {
 	0.3
 }
 
+const fn def_curvature() -> f32 {
+	0.15
+}
+
+
 const fn def_zero() -> f32 {
 	0.0
 }
@@ -321,6 +326,12 @@ pub struct GeneralConfig {
 
 	#[serde(default = "def_one")]
 	pub default_overlay_scale: f32,
+
+	/// Curvature of the virtual desktop screen panel.
+	/// 0.0 = flat, 0.15 = slight cinema curve (default),
+	/// 0.5 = strong wrap-around, 1.0 = full cylinder.
+	#[serde(default = "def_curvature")]
+	pub desktop_screen_curvature: f32,
 
 	#[serde(default = "def_half")]
 	pub watch_view_angle_min: f32,

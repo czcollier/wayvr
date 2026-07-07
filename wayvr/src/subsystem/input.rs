@@ -20,15 +20,26 @@ pub struct HidWrapper {
 
 impl HidWrapper {
     pub fn new(method: InputEmulationMethod) -> (Self, Option<Toast>) {
-        let maybe_provider = match method {
-            InputEmulationMethod::Uinput => hid::provider::uinput::initialize_uinput(),
-            InputEmulationMethod::WlVirtual => hid::provider::wl_virtual::initialize_wl_virtual(),
-            InputEmulationMethod::None => hid::provider::dummy::initialize_dummy(),
-        };
-
-        let (provider, toast) = maybe_provider
-            .map(|provider| (provider, None))
-            .unwrap_or_else(|toast| (Box::new(DummyProvider {}), Some(toast)));
+        let (provider, toast): (Box<dyn HidProvider>, Option<Toast>) =
+            if std::env::var("WVR_DISABLE_HID").is_ok() {
+                // When capturing a host compositor output (e.g. Hyprland VR-1),
+                // virtual input devices on that compositor interfere with the
+                // real cursor and keyboard on other workspaces. Set
+                // WVR_DISABLE_HID=1 to use a no-op provider instead.
+                log::info!("WVR_DISABLE_HID set: skipping virtual input devices (DummyProvider)");
+                (Box::new(DummyProvider {}), None)
+            } else {
+                let maybe_provider = match method {
+                    InputEmulationMethod::Uinput => hid::provider::uinput::initialize_uinput(),
+                    InputEmulationMethod::WlVirtual => {
+                        hid::provider::wl_virtual::initialize_wl_virtual()
+                    }
+                    InputEmulationMethod::None => hid::provider::dummy::initialize_dummy(),
+                };
+                maybe_provider
+                    .map(|provider| (provider, None))
+                    .unwrap_or_else(|toast| (Box::new(DummyProvider {}), Some(toast)))
+            };
 
         (
             Self {

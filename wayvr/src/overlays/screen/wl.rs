@@ -101,9 +101,25 @@ pub fn create_screens_wayland(wl: &mut WlxClient, app: &mut AppState) -> ScreenC
     let pw_tokens_copy = pw_tokens.clone();
     let has_wlr_screencopy = wl.maybe_wlr_screencopy_mgr.is_some();
 
+    // Optional output filter: set WVR_CAPTURE_OUTPUT=VR-1 (or any substring) to
+    // capture only matching outputs. Without this, WayVR captures every output,
+    // which causes an infinite-loop Droste effect when the Monado window is visible
+    // on the same desktop being captured (e.g. DP-1).
+    let capture_filter = std::env::var("WVR_CAPTURE_OUTPUT").ok();
+    if let Some(ref f) = capture_filter {
+        log::info!("WVR_CAPTURE_OUTPUT={f}: only capturing outputs matching this name");
+    }
+
     for (id, output) in &wl.outputs {
         if app.screens.iter().any(|s| s.name == output.name) {
             continue;
+        }
+
+        if let Some(ref filter) = capture_filter {
+            if !output.name.contains(filter.as_str()) {
+                log::info!("{}: skipping (not matched by WVR_CAPTURE_OUTPUT={})", output.name, filter);
+                continue;
+            }
         }
 
         log::info!(

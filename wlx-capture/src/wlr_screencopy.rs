@@ -146,10 +146,8 @@ where
         self.request_new_frame();
     }
     fn request_new_frame(&mut self) {
-        let mut wait_for_damage = false;
         if let Some(handle) = self.handle.take() {
             if handle.is_finished() {
-                wait_for_damage = true;
                 let (wl, u) = handle.join().unwrap(); // safe to unwrap because is_finished
                 self.wl = Some(wl);
                 self.data.as_mut().unwrap().user_data = Some(u);
@@ -181,21 +179,21 @@ where
                     sender,
                     user_data,
                     receive_callback,
-                    wait_for_damage,
                 )
             }
         }));
     }
 }
 
-/// Request a new DMA-Buf frame using the wlr-screencopy protocol.
+/// Request a new frame using the wlr-screencopy protocol.
+/// Always uses copy() (not copy_with_damage) so frames flow even when the
+/// compositor is headless and produces no damage events.
 fn request_screencopy_frame<U, R>(
     client: Box<WlxClient>,
     output_id: u32,
     sender: SyncSender<R>,
     mut user_data: Box<U>,
     receive_callback: fn(&U, WlxFrame) -> Option<R>,
-    wait_for_damage: bool,
 ) -> (Box<WlxClient>, Box<U>)
 where
     U: Any + Send + DmaExporter,
@@ -311,11 +309,21 @@ where
                         );
 
                         log::trace!("{name}: ScreenCopy with SHM");
-                        if wait_for_damage {
-                            proxy.copy_with_damage(&wl_buffer);
-                        } else {
-                            proxy.copy(&wl_buffer);
+                        // Dup the fd so the MemFdFrame owns its own file description.
+                        // BufData::Shm will close the original fd on drop (immediately
+                        // after this send), but MainThreadWlxCapture processes the frame
+                        // on the main thread — after BufData is already gone. Without
+                        // dup, mmap gets MAP_FAILED (zeros) and every frame is black.
+                        let dup_fd = unsafe { libc::dup(fd) };
+                        if dup_fd < 0 {
+                            log::error!("{name}: dup(shm_fd) failed");
+                            proxy.destroy();
+                            break 'receiver;
                         }
+
+                        // Always use copy() — copy_with_damage blocks forever on a
+                        // headless compositor that produces no damage after initial render.
+                        proxy.copy(&wl_buffer);
 
                         let frame = MemFdFrame {
                             format: FrameFormat {
@@ -328,7 +336,7 @@ where
                                 transform,
                             },
                             plane: FramePlane {
-                                fd: Some(fd),
+                                fd: Some(dup_fd), // ← dup'd fd, outlives BufData::Shm
                                 offset: 0,
                                 stride: stride as _,
                             },

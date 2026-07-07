@@ -48,7 +48,7 @@ fn create_screen_from_backend(
             grabbable: true,
             positioning: Positioning::Anchored,
             interactable: true,
-            curvature: Some(0.15),
+            curvature: Some(session.config.desktop_screen_curvature),
             transform: Affine3A::from_scale_rotation_translation(
                 Vec3::ONE * 1.5 * session.config.default_overlay_scale,
                 Quat::from_rotation_z(angle),
