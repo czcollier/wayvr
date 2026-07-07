@@ -259,16 +259,25 @@ impl OverlayBackend for ScreenBackend {
             self.meta = Some(meta);
             self.cur_frame = Some(frame);
 
+            // Speculatively kick off the next capture so the thread is always
+            // in flight. render() will also call this, but doing it here ensures
+            // frames keep flowing even if the overlay manager skips rendering.
+            self.capture.request_new_frame();
+
             Ok(ShouldRender::Should)
         } else if self.cur_frame.is_some() {
             if self.just_resumed {
                 self.just_resumed = false;
                 Ok(ShouldRender::Should)
             } else {
+                // Ensure the capture thread is running even if render() isn't called.
+                self.capture.request_new_frame();
                 Ok(ShouldRender::Can)
             }
         } else {
             log::trace!("{}: backend ready, but no image received.", self.name);
+            // Re-arm in case request_new_frame was never called after init.
+            self.capture.request_new_frame();
             Ok(ShouldRender::Unable)
         }
     }

@@ -3,6 +3,9 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+use libc;
+
+
 use glam::Affine3A;
 use smallvec::{SmallVec, smallvec};
 use vulkano::{
@@ -563,6 +566,7 @@ pub(super) fn receive_callback(me: &WlxCaptureIn, frame: WlxFrame) -> Option<Wlx
                 Ok(x) => x,
                 Err(e) => {
                     log::error!("{}: {}", me.name, e);
+                    unsafe { libc::close(fd) };
                     return None;
                 }
             };
@@ -581,13 +585,23 @@ pub(super) fn receive_callback(me: &WlxCaptureIn, frame: WlxFrame) -> Option<Wlx
                 )
             } as *const u8;
 
+            if map == libc::MAP_FAILED as *const u8 {
+                log::error!("{}: mmap failed for SHM fd (fd={}): {}", me.name, fd,
+                    std::io::Error::last_os_error());
+                unsafe { libc::close(fd) };
+                return None;
+            }
+
             let data = unsafe { std::slice::from_raw_parts(map, len) };
 
             let image = {
                 let maybe_image =
                     upload_image(me, frame.format.width, frame.format.height, format, data);
 
-                unsafe { libc::munmap(map as *mut _, len) };
+                unsafe {
+                    libc::munmap(map as *mut _, len);
+                    libc::close(fd); // close the dup'd fd; BufData closes the original
+                }
                 maybe_image
             }?;
 

@@ -18,10 +18,20 @@ pub struct HidWrapper {
 
 impl HidWrapper {
     pub fn new() -> (Self, Option<Toast>) {
-        let (provider, toast) = hid::provider::wl_virtual::initialize_wl_virtual()
-            .or_else(|_| hid::provider::uinput::initialize_uinput())
-            .map(|provider| (provider, None))
-            .unwrap_or_else(|toast| (Box::new(DummyProvider {}), Some(toast)));
+        let (provider, toast): (Box<dyn HidProvider>, Option<Toast>) =
+            if std::env::var("WVR_DISABLE_HID").is_ok() {
+                // When capturing a host compositor output (e.g. Hyprland VR-1),
+                // virtual input devices on that compositor interfere with the
+                // real cursor and keyboard on other workspaces. Set
+                // WVR_DISABLE_HID=1 to use a no-op provider instead.
+                log::info!("WVR_DISABLE_HID set: skipping virtual input devices (DummyProvider)");
+                (Box::new(DummyProvider {}), None)
+            } else {
+                hid::provider::wl_virtual::initialize_wl_virtual()
+                    .or_else(|_| hid::provider::uinput::initialize_uinput())
+                    .map(|provider| (provider, None))
+                    .unwrap_or_else(|toast| (Box::new(DummyProvider {}), Some(toast)))
+            };
 
         (
             Self {
