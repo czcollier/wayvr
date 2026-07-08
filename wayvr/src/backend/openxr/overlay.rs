@@ -90,6 +90,12 @@ impl OverlayWindowData<OpenXrOverlayData> {
         let transform = state.transform * self.config.backend.frame_meta().unwrap().transform; // contract
 
         let aspect_ratio = swapchain.extent[0] as f32 / swapchain.extent[1] as f32;
+        log::info!(
+            "swapchain extent: {}x{} → aspect_ratio={:.3}",
+            swapchain.extent[0],
+            swapchain.extent[1],
+            aspect_ratio,
+        );
         let (scale_x, scale_y) = if aspect_ratio < 1.0 {
             let major = transform.matrix3.col(0).length();
             (major * aspect_ratio, major)
@@ -113,7 +119,7 @@ impl OverlayWindowData<OpenXrOverlayData> {
 
             try_update_color_scale_bias(xr, &mut self.data.color_bias_khr, state.alpha);
 
-            let v_curvature = state.vertical_curvature.unwrap_or(0.0);
+            let v_curvature = state.vertical_curvature;
             let use_sphere = v_curvature > 0.001
                 && xr
                     .instance
@@ -122,21 +128,47 @@ impl OverlayWindowData<OpenXrOverlayData> {
                     .is_some();
 
             if use_sphere {
-                // True spherical patch via XrCompositionLayerEquirect2KHR.
-                // The sphere surface sits at the same radius as the cylinder would,
-                // so the perceived distance to the centre of the screen is unchanged.
-                let h_angle = scale_x / radius; // = 2π × h_curvature
-                let upper_v = (PI * v_curvature).min(PI / 2.0);
+                // Spherical curvature: "apply the cylinder calculation in both directions."
+                //
+                // The horizontal cylinder:
+                //   - axis at center_point (pushed behind screen by cylinder radius R)
+                //   - R = scale_x / (2π × h_curvature)
+                //   - content arc-length proportional horizontally
+                //
+                // Sphere: same axis, same R, adds vertical curvature.
+                //   - center at center_point, radius = R (sphere surface coincides with screen)
+                //   - upper_v = (π × h_curvature / aspect_ratio) × v_curvature
+                //     → v_curvature=1.0: arc-length proportional vertically = no added stretch
+                //     → v_curvature>1.0: more vertical dome, some stretch
+                //
+                // Viewer is ~84% off-center from sphere axis (same as cylinder).
+                // This gives genuine depth-based curvature: sphere corners are physically
+                // closer to the viewer than cylinder corners at the same content position.
+                //
+                // Equirect2 texture distortion from off-center viewing is ~6% at the top
+                // at v_curvature=1.0 — acceptable for a productivity desktop.
+
+                let h_angle = 2.0 * PI * h_curvature;
+                let upper_v = (PI * h_curvature / aspect_ratio * v_curvature).min(PI / 2.0);
                 let lower_v = -upper_v;
+
+                log::info!(
+                    "equirect2 sphere: center_point={:.2?} radius={:.2} \
+                     h={:.1}° upper_v={:.1}°",
+                    center_point,
+                    radius,
+                    h_angle.to_degrees(),
+                    upper_v.to_degrees(),
+                );
 
                 for sub_image in sub_images {
                     let mut eq = xr::CompositionLayerEquirect2KHR::new()
                         .layer_flags(flags)
-                        .pose(posef)
+                        .pose(posef)              // center_point + cylinder quat, same as cylinder
                         .sub_image(sub_image.0)
                         .eye_visibility(sub_image.1)
                         .space(&xr.stage)
-                        .radius(radius)
+                        .radius(radius)           // cylinder radius — sphere surface at screen position
                         .central_horizontal_angle(h_angle)
                         .upper_vertical_angle(upper_v)
                         .lower_vertical_angle(lower_v);

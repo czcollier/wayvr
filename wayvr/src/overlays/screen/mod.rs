@@ -49,7 +49,7 @@ fn create_screen_from_backend(
             positioning: Positioning::Anchored,
             interactable: true,
             curvature: Some(session.config.desktop_screen_curvature),
-            vertical_curvature: Some(session.config.desktop_screen_vertical_curvature),
+            vertical_curvature: session.config.desktop_screen_vertical_curvature,
             transform: Affine3A::from_scale_rotation_translation(
                 Vec3::ONE * 1.5 * session.config.desktop_view_scale,
                 Quat::from_rotation_z(angle),

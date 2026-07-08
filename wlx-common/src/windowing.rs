@@ -74,8 +74,8 @@ pub struct OverlayWindowState {
 	pub interactable: bool,
 	pub positioning: Positioning,
 	pub curvature: Option<f32>,
-	#[serde(skip_serializing, skip_deserializing)]
-	pub vertical_curvature: Option<f32>,
+	#[serde(default)]
+	pub vertical_curvature: f32,
 	pub additive: bool,
 	pub saved_transform: Option<Affine3A>,
 	pub block_input: bool,
@@ -90,7 +90,7 @@ impl Default for OverlayWindowState {
 			alpha: 1.0,
 			positioning: Positioning::Floating,
 			curvature: None,
-			vertical_curvature: None,
+			vertical_curvature: 0.0,
 			transform: Affine3A::IDENTITY,
 			additive: false,
 			saved_transform: None,
